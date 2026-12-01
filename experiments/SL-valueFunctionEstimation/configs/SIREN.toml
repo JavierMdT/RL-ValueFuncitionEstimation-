@@ -1,0 +1,4 @@
+hidden_dim = [128, 256]
+n_hidden_layers = [3, 4, 6]
+omega_0 = 30
+lr = 1e-4  

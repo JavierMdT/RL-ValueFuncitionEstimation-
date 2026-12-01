@@ -65,7 +65,7 @@ models_dict = {
 # Environments definition
 envs_dict = {
     "MountainCar": "MountainCar-v0",
-    "Pendulum": "Pendulum-v1"
+    "Pendulum": "Pendulum-v1",
 }
 
 for model_name, model_class in models_dict.items():

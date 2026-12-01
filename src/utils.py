@@ -288,12 +288,65 @@ def get_cardinalities(action_space: gym.Space) -> tuple[list[int], list[int]]:
         raise NotImplementedError(f"Space not supported or continuous: {type(action_space)}")
         
     return cardinalities #type:ignore
-    sys.stdout.flush()
-    sys.stderr.flush()
-    
-    # Restaurar los descriptores originales
-    os.dup2(orig_stdout_fd, 1)
-    os.dup2(orig_stderr_fd, 2)
-    
-    os.close(orig_stdout_fd)
-    os.close(orig_stderr_fd)
+
+
+def _collect_weights_histogram(model: torch.nn.Module, bins: int = 50):
+    with torch.no_grad():
+        weights = torch.cat([
+            p.detach().flatten().cpu()
+            for name, p in model.named_parameters()
+            if p.requires_grad and "weight" in name
+        ])
+    counts, bin_edges = np.histogram(weights.numpy(), bins=bins)
+    return counts, bin_edges
+
+
+def make_exp_weights_hist(
+    model_class,
+    X,
+    Y,
+    lr,
+    batch_size=32,
+    epochs=500,
+    seed=42,
+    device="cpu",
+    bins=50,
+    **model_args,
+) -> dict:
+    target_device = torch.device(device)
+
+    torch.manual_seed(seed)
+    if target_device.type == "cuda":
+        torch.cuda.manual_seed_all(seed)
+    np.random.seed(seed)
+    random.seed(seed)
+
+    if not torch.cuda.is_available():
+        torch.set_num_threads(2)
+
+    policy_net = model_class(**model_args).to(target_device)
+    total_params = sum(p.numel() for p in policy_net.parameters())
+    print(f"Nº parameters: {total_params:,}")
+
+    # Initial histogram
+    init_counts, init_edges = _collect_weights_histogram(policy_net, bins=bins)
+
+    optimizer = torch.optim.AdamW(params=policy_net.parameters(), lr=lr, amsgrad=True)
+
+    train_supervised(
+        device=target_device,
+        model=policy_net,
+        X=X,
+        Y=Y,
+        optimizer=optimizer,
+        batch_size=batch_size,
+        epochs=epochs,
+    )
+
+    # Final histogram
+    final_counts, final_edges = _collect_weights_histogram(policy_net, bins=bins)
+
+    return {
+        "init": {"counts": init_counts, "bin_edges": init_edges},
+        "final": {"counts": final_counts, "bin_edges": final_edges},
+    }

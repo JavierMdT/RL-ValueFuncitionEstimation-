@@ -26,7 +26,7 @@ warnings.filterwarnings("ignore")
 from src.models.mlp import Mlp
 from src.models.simba import Simba, Simba_ablation
 from src.models.simbav2 import Simbav2
-from src.models.siren import Siren, SirenV2, SirenSimba, SirenSimbaV2
+from src.models.siren import Siren, SirenV2
 from src.models.f_decomposition import F_decomposition
 from src.models.learned_ff import Lff, Clff
 

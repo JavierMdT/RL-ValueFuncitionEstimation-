@@ -11,6 +11,26 @@ import torch.nn.init as init
 from src.models import mlp, simba, simbav2
 from src.utils import model_hyperparameters
         
+# Typical limits of the enviroments
+ENV_LIMITS: dict[str, dict[str, torch.Tensor]] = {
+    "CartPole-v1": {
+        "min": torch.tensor([-4.8, -0.5, -0.418, -0.9]),
+        "max": torch.tensor([4.8, 0.5, 0.418, 0.9]),
+    },
+    "Pendulum-v1": {
+        "min": torch.tensor([-1.0, -1.0, -8.0]),
+        "max": torch.tensor([1.0, 1.0, 8.0]),
+    },
+    "MountainCar-v0": {
+        "min": torch.tensor([-1.2, -0.07]),
+        "max": torch.tensor([0.6, 0.07]),
+    },
+    "MountainCarContinuous-v0": {
+        "min": torch.tensor([-1.2, -0.07]),
+        "max": torch.tensor([0.6, 0.07]),
+    },
+}        
+
 ################################################ SIREN LAYERS ################################################
 class SirenInputLayer(nn.Module):
     def __init__(self,
@@ -233,62 +253,60 @@ class HiddenBlocksSirenSimba(nn.Module):
 
 ################################################ MODELS ################################################
 class Siren(nn.Module):
-    def __init__(self,
-                 input_dim:int, 
-                 output_dim:int,
-                 hidden_dim:int,
-                 n_hidden_layers:int,
-                 omega_0:int = 30,
-                 env_limits:dict = {
-                     "min": torch.tensor([-4.8, -0.5, -0.418, -0.9]),
-                     "max":torch.tensor([4.8, 0.5, 0.418, 0.9])}) -> None:
+    def __init__(
+        self,
+        input_dim: int,
+        output_dim: int,
+        hidden_dim: int,
+        n_hidden_layers: int,
+        omega_0: int = 30,
+        env_name: str = "CartPole-v1",
+        env_limits: dict | None = None,
+    ) -> None:
         super().__init__()
-        
-        '''
-        Args:
-            input_dim: dim(S) -> Dimensions of the state set 
-            output_dim: |A| -> Number of elements of the action set 
-            hidden_dim: Linear layers hidden/latent dimension       
-            n_hidden_layers: Number of SIREN hidden layers 
-            omega_0: Factor for the last layer init
-            env_limits: Enviroment state dimensions limits 
-        '''
-        
-        assert(n_hidden_layers>=3), "n_hidden_layers must be higher or equal to 3"
-        
-        # [-1,1] Scale layer
-        self.Scale = MinMaxScale(min_points=env_limits["min"],
-                                 max_points=env_limits["max"])
-        
+
+        assert n_hidden_layers >= 3, "n_hidden_layers must be higher or equal to 3"
+
+        if env_limits is None:
+            if env_name not in ENV_LIMITS:
+                raise ValueError(f"Unsupported env_name: {env_name}")
+            limits = ENV_LIMITS[env_name]
+        else:
+            limits = env_limits
+
+        self.Scale = MinMaxScale(
+            min_points=limits["min"],
+            max_points=limits["max"],
+        )
+
         self.layers = nn.ModuleList()
-        
-        # First layer
-        self.layers.append(SirenInputLayer(in_features=input_dim,
-                                           out_features=hidden_dim,
-                                           omega_0=omega_0))
-    
-        # Mid layers
-        for i in range(n_hidden_layers-2):
-            self.layers.append(SirenMidLayer(in_features=hidden_dim,
-                                             out_features=hidden_dim,
-                                             omega_0=omega_0))
-        
-        # Last layer
-        self.layers.append(SirenLastLayer(in_features=hidden_dim,
-                                          out_features=output_dim,
-                                          omega_0=omega_0))
-    
-    def forward(self, x:torch.Tensor) -> torch.Tensor:
-        '''
-        Method that performs the forward pass
-        
-        Args:
-            x: Data tensor, in this case, a batch of states.
-        '''
-        
+        self.layers.append(
+            SirenInputLayer(
+                in_features=input_dim,
+                out_features=hidden_dim,
+                omega_0=omega_0,
+            )
+        )
+
+        for _ in range(n_hidden_layers - 2):
+            self.layers.append(
+                SirenMidLayer(
+                    in_features=hidden_dim,
+                    out_features=hidden_dim,
+                    omega_0=omega_0,
+                )
+            )
+
+        self.layers.append(
+            SirenLastLayer(
+                in_features=hidden_dim,
+                out_features=output_dim,
+                omega_0=omega_0,
+            )
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.Scale(x)
-        
-        # Pass through all layers
         for layer in self.layers:
             x = layer(x)
         return x
@@ -363,171 +381,3 @@ class SirenV2(nn.Module):
             
         return self.last_layer(x)
        
-class SirenSimba(nn.Module):
-    def __init__(self,
-                 input_dim:int,
-                 output_dim:int,
-                 hidden_dim:int,
-                 n_hidden_blocks:int,
-                 omega_0:int = 30) -> None:
-        super().__init__()
-        '''
-        Args:
-            input_dim: dim(S) -> Dimensions of the state set 
-            output_dim: |A| -> Number of elements of the action set 
-            hidden_dim: Linear layers hidden/latent dimension       
-            n_hidden_blocks: Number of hidden layers    
-            omega_0: Factor for the last layer init
-        '''
-        
-        assert(n_hidden_blocks > 2), "At least 3 blocks "
-    
-        # Embedding
-        self.embedding = nn.Linear(in_features=input_dim,
-                                   out_features=hidden_dim)
-        
-        # [-1,1] Scale layer 
-        self.Scale = MinMaxScale()
-        
-        # First block
-        self.hidden = nn.ModuleList()
-        self.hidden.append(nn.Sequential(nn.LayerNorm(normalized_shape=hidden_dim),
-
-                                         SirenInputLayer(in_features=hidden_dim,
-                                                         out_features=4 * hidden_dim,
-                                                         omega_0=omega_0),
-                                             
-                                         nn.Linear(in_features=4 * hidden_dim,
-
-                                                   out_features=hidden_dim)))
-        # Hidden layers 
-        for i in range(n_hidden_blocks-2):
-            self.hidden.append(nn.Sequential(nn.LayerNorm(normalized_shape=hidden_dim),
-                                             
-                                             SirenMidLayer(in_features=hidden_dim,
-                                                           out_features=4 * hidden_dim,
-                                                           omega_0=omega_0),
-                                             
-                                             nn.Linear(in_features=4 * hidden_dim,
-                                                       out_features=hidden_dim)))
-        # Last block 
-        self.hidden.append(nn.Sequential(nn.LayerNorm(normalized_shape=hidden_dim),                                         
-                                         SirenLastLayer(in_features=hidden_dim,
-                                                        out_features=4 * hidden_dim,
-                                                        omega_0=omega_0),
-                                         
-                                         nn.Linear(in_features=4 * hidden_dim,
-                                                   out_features=hidden_dim)))
-        
-        
-        self.last_norm = nn.LayerNorm(normalized_shape=hidden_dim)
-
-        # Classifier 
-        self.classifier = (nn.Linear(in_features=hidden_dim,
-                                     out_features=output_dim))     
-        
-    def forward(self, obs:torch.Tensor) -> torch.Tensor:
-        '''
-        Method that performs the forward pass
-        
-        Args:
-            obs: Observation tensor (a batch of states).
-        '''
-        
-        obs_norm = self.Scale(obs)
-        
-        ### Embedding ###
-        z = self.embedding(obs_norm)
-        
-        ### Hidden layers ###
-        for l in self.hidden:
-            z = z + l(z) # Residual conexion 
-        
-        # Final output
-        return self.classifier(self.last_norm(z))
-        
-class SirenSimbaV2(nn.Module):
-    def __init__(self,
-                 input_dim:int,
-                 output_dim:int,
-                 hidden_dim:int,
-                 n_hidden_blocks:int,
-                 C:float,
-                 omega_0:int = 30) -> None:
-        super().__init__()
-        '''
-        Args:
-            input_dim: dim(S) -> Dimensions of the state set 
-            output_dim: |A| -> Number of elements of the action set 
-            hidden_dim: Linear layers hidden/latent dimension       
-            n_hidden_blocks: Number of hidden layers 
-            C: Shift value 
-            omega_0: Factor for the last layer init
-        '''
-        
-        self.input_dim = input_dim
-        
-        # [-1,1] Scale layer        
-        self.Scale = MinMaxScale()
-        
-        # Shift & l2norm
-        self.sl2norm = nn.Sequential(
-            Shift(C=C),
-            L2Norm()
-        )
-        
-        # Embedding 
-        self.embedding = nn.Sequential(nn.Linear(in_features=input_dim + 1,
-                                                out_features=hidden_dim),
-                                          Scale(dim=hidden_dim),
-                                          L2Norm())
-        
-        # Hidden blocks
-        self.hidden_blocks = nn.ModuleList()
-        for i in range(n_hidden_blocks):
-            if i == 0: layer_type = 1
-            elif i == n_hidden_blocks - 1: layer_type = 3
-            else: layer_type = 2
-            self.hidden_blocks.append(
-                HiddenBlocksSirenSimba(hidden_dim=hidden_dim,
-                                       layer_type=layer_type))
-        
-        # Inference layer 
-        self.inference_layer = nn.Sequential(
-            nn.Linear(in_features=hidden_dim,
-                      out_features=hidden_dim),
-               Scale(dim=hidden_dim),
-            nn.Linear(in_features=hidden_dim,
-                      out_features=output_dim)
-        )
-
-        
-    def forward(self, obs:torch.Tensor) -> torch.Tensor:
-        '''
-        Method that performs the forward pass
-        
-        Args:
-            obs: Observation tensor (a batch of states).
-        '''
-        
-        # Making sure we have batch dimension
-        obs.reshape(-1, self.input_dim)
-        
-        ### RSNorm ###
-        obs_norm = self.Scale(obs)
-        
-        ### Shift & L2-Norm ###
-        h = self.sl2norm(obs_norm)
-        
-        ### Embedding ###
-        h = self.embedding(h) 
-        
-        ### Hidden blocks ### 
-        for block in self.hidden_blocks:
-            h = block(h)
-        
-        ### Inference layer ###
-        q_values = (self.inference_layer(h))
-        
-        return q_values
-    
